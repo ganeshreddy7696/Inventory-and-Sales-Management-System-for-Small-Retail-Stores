@@ -626,16 +626,25 @@ def suppliers_page():
                 show_error(exc)
 
         if delete:
-            try:
-                execute(
-                    "DELETE FROM Supplier WHERE Supplier_ID=%s",
-                    (selected["Supplier_ID"],)
-                )
-                st.success("Supplier deleted.")
-                st.rerun()
+    try:
+        with transaction() as (_, cur):
+            supplier_id = selected["Supplier_ID"]
 
-            except mysql.connector.Error as exc:
-                show_error(exc)
+            cur.execute(
+                "DELETE FROM Supplier_Email WHERE Supplier_ID=%s",
+                (supplier_id,)
+            )
+
+            cur.execute(
+                "DELETE FROM Supplier WHERE Supplier_ID=%s",
+                (supplier_id,)
+            )
+
+        st.success("Supplier deleted successfully!")
+        st.rerun()
+
+    except mysql.connector.Error as exc:
+        show_error(exc)
 
     else:
         st.info("Add a supplier to get started.")
