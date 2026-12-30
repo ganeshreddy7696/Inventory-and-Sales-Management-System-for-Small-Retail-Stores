@@ -625,11 +625,11 @@ def suppliers_page():
             except mysql.connector.Error as exc:
                 show_error(exc)
 
-        if delete:
+       if delete:
     try:
-        with transaction() as (_, cur):
-            supplier_id = selected["Supplier_ID"]
+        supplier_id = selected["Supplier_ID"]
 
+        with transaction() as (_, cur):
             cur.execute(
                 "DELETE FROM Supplier_Email WHERE Supplier_ID=%s",
                 (supplier_id,)
@@ -645,7 +645,6 @@ def suppliers_page():
 
     except mysql.connector.Error as exc:
         show_error(exc)
-
     else:
         st.info("Add a supplier to get started.")
 
