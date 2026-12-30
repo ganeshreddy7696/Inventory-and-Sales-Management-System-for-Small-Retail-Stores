@@ -1,4 +1,3 @@
-
 from dotenv import load_dotenv
 load_dotenv(override=True)
 
@@ -128,6 +127,136 @@ def show_error(exc):
 
 def safe_df(rows):
     return pd.DataFrame(rows) if rows else pd.DataFrame()
+
+
+# ---------------- DELETE (BACKEND) ----------------
+
+def col(row, name, index=0):
+    # works with both dictionary and tuple cursors
+    return row[name] if isinstance(row, dict) else row[index]
+
+
+def delete_purchase(purchase_id):
+    """Delete a purchase and take its quantities back out of stock."""
+    with transaction() as (_, cur):
+
+        cur.execute(
+            "SELECT Product_ID,Quantity FROM Purchase_Item "
+            "WHERE Purchase_ID=%s",
+            (purchase_id,)
+        )
+        items = [
+            (col(r, "Product_ID", 0), col(r, "Quantity", 1))
+            for r in cur.fetchall()
+        ]
+
+        # Check every product before changing anything
+        expected = {}
+        for pid, qty in items:
+            cur.execute(
+                "SELECT Stock FROM Product WHERE Product_ID=%s FOR UPDATE",
+                (pid,)
+            )
+            stock = col(cur.fetchone(), "Stock")
+            expected[pid] = expected.get(pid, stock) - qty
+
+            if expected[pid] < 0:
+                raise ValueError(
+                    "Cannot delete: some of this stock is already used "
+                    f"(product ID {pid})."
+                )
+
+        cur.execute(
+            "DELETE FROM Purchase_Item WHERE Purchase_ID=%s",
+            (purchase_id,)
+        )
+        cur.execute(
+            "DELETE FROM Purchase WHERE Purchase_ID=%s",
+            (purchase_id,)
+        )
+
+        # Set the final value, so a database trigger cannot subtract twice
+        for pid, stock in expected.items():
+            cur.execute(
+                "UPDATE Product SET Stock=%s WHERE Product_ID=%s",
+                (stock, pid)
+            )
+
+
+def delete_order(order_id):
+    """Delete a cancelled order. Stock is not changed here."""
+    with transaction() as (_, cur):
+
+        cur.execute(
+            "SELECT Status FROM Orders WHERE Order_ID=%s FOR UPDATE",
+            (order_id,)
+        )
+        row = cur.fetchone()
+
+        if not row or col(row, "Status") != "Cancelled":
+            raise ValueError("Only cancelled orders can be deleted.")
+
+        cur.execute("DELETE FROM Order_Item WHERE Order_ID=%s", (order_id,))
+        cur.execute("DELETE FROM Orders WHERE Order_ID=%s", (order_id,))
+
+
+def delete_customer(customer_id):
+    """Delete a customer with no orders, including their login."""
+    with transaction() as (_, cur):
+
+        cur.execute(
+            "SELECT COUNT(*) AS n FROM Orders WHERE Customer_ID=%s",
+            (customer_id,)
+        )
+        if col(cur.fetchone(), "n"):
+            raise ValueError(
+                "This customer has orders. In Orders & sales, cancel and "
+                "delete them first. Completed orders are kept."
+            )
+
+        cur.execute(
+            "DELETE FROM Users WHERE Customer_ID=%s AND Role='customer'",
+            (customer_id,)
+        )
+        cur.execute(
+            "DELETE FROM Customer_Email WHERE Customer_ID=%s",
+            (customer_id,)
+        )
+        cur.execute(
+            "DELETE FROM Customer WHERE Customer_ID=%s",
+            (customer_id,)
+        )
+
+
+def delete_section(title, items, label, id_field, action, key):
+    """Frontend: dropdown, confirm checkbox and delete button."""
+    st.divider()
+    st.markdown(f"### Delete {title}")
+
+    if not items:
+        st.info(f"No {title} available to delete.")
+        return
+
+    selected = st.selectbox(
+        f"Choose {title}", items, format_func=label, key=f"{key}_select"
+    )
+    record_id = selected[id_field]
+
+    sure = st.checkbox(
+        "I understand this cannot be undone", key=f"{key}_sure_{record_id}"
+    )
+
+    if st.button(f"Delete {title}", disabled=not sure, key=f"{key}_button"):
+        try:
+            action(record_id)
+            st.success(f"Deleted {title} #{record_id}.")
+            st.rerun()
+
+        except ValueError as exc:
+            st.warning(str(exc))
+
+        except mysql.connector.Error as exc:
+            show_error(exc)
 
 
 # ---------------- LOGIN ----------------
@@ -625,26 +754,25 @@ def suppliers_page():
             except mysql.connector.Error as exc:
                 show_error(exc)
 
-       if delete:
-           try:
-        supplier_id = selected["Supplier_ID"]
+        if delete:
+            try:
+                sid = selected["Supplier_ID"]
 
-        with transaction() as (_, cur):
-            cur.execute(
-                "DELETE FROM Supplier_Email WHERE Supplier_ID=%s",
-                (supplier_id,)
-            )
+                with transaction() as (_, cur):
+                    cur.execute(
+                        "DELETE FROM Supplier_Email WHERE Supplier_ID=%s",
+                        (sid,)
+                    )
+                    cur.execute(
+                        "DELETE FROM Supplier WHERE Supplier_ID=%s",
+                        (sid,)
+                    )
 
-            cur.execute(
-                "DELETE FROM Supplier WHERE Supplier_ID=%s",
-                (supplier_id,)
-            )
+                st.success("Supplier deleted.")
+                st.rerun()
 
-        st.success("Supplier deleted successfully!")
-        st.rerun()
-
-    except mysql.connector.Error as exc:
-        show_error(exc)
+            except mysql.connector.Error as exc:
+                show_error(exc)
     else:
         st.info("Add a supplier to get started.")
 
@@ -952,6 +1080,12 @@ def purchases_page():
         hide_index=True
     )
 
+    delete_section(
+        "purchase", rows,
+        lambda x: f'#{x["Purchase_ID"]} · {x["Supplier"]} · {x["Purchase_Date"]}',
+        "Purchase_ID", delete_purchase, "del_purchase"
+    )
+
 
 # ---------------- ORDERS AND SALES ----------------
 
@@ -1030,6 +1164,13 @@ def orders_page():
 
     else:
         st.info("There are no orders available for a status update.")
+
+    delete_section(
+        "cancelled order",
+        [r for r in rows if r["Status"] == "Cancelled"],
+        lambda x: f'#{x["Order_ID"]} · customer {x["Customer_ID"]}',
+        "Order_ID", delete_order, "del_order"
+    )
 
 
 # ---------------- REPORTS ----------------
@@ -1386,6 +1527,12 @@ def customers_page():
             )
         else:
             st.info("No customers found.")
+
+        delete_section(
+            "customer", customers,
+            lambda x: f'{x["Customer_ID"]} · {x["Phone"]}',
+            "Customer_ID", delete_customer, "del_customer"
+        )
 
     except Exception as exc:
         st.error(f"Unable to load customers: {exc}")
