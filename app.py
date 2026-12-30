@@ -626,7 +626,7 @@ def suppliers_page():
                 show_error(exc)
 
        if delete:
-    try:
+           try:
         supplier_id = selected["Supplier_ID"]
 
         with transaction() as (_, cur):
